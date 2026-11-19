@@ -18,6 +18,7 @@ Runbook de referencia (repo Cacho, `/root/cacho`):
 | `build_recipe_from_plan.py` | **vps-projects** | Necesita el mount `/mnt/polaris` y `ffprobe`. |
 | `measure_caption_style.py` | **vps-projects** | Lee los fotogramas/clips del mount (`ffmpeg` para el path de video). |
 | `extract_clip_frames.sh` | **vps-projects** | `ffmpeg`/`ffprobe` sobre los clips del mount. |
+| `collage_builder_win.py` | **PC PumaDeskAsus** | Variante Windows de `../collage_builder.py`: usa el ffmpeg de escritorio y rutas por entorno; ver la wiki `operations/montaje-video-en-pc.md`. |
 | `tts/tts_lines.mjs` | **vps-projects** | Usa el `node_modules` del repo (`node-fetch`) y la API key de `ttchop-server/.env`. |
 | `nas/put.py`, `nas/get.py`, `nas/list_dir.py` | **vps-tools** | Ahí vive la credencial pumassh (`/root/.config/pumassh/polaris.json`). |
 | `shotlist/analyze_ref_shots.py`, `shotlist/transcribe_creator_ref.py` | **PC PumaDeskAsus** | ffmpeg de escritorio y ASR con CUDA sobre el video original. |
