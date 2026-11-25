@@ -1,6 +1,6 @@
 import fetch from 'node-fetch';
 
-const MODEL = 'openai/o4-mini';
+const MODEL = 'openai/gpt-4o-mini';
 const BASE_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 export async function callLLM({ system, user, model = MODEL }) {
