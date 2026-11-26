@@ -405,3 +405,48 @@ Nuevo parámetro opcional `needsOverlay: true` en el body. Cuando está activo, 
 ### /collage routes — fix status
 
 `status` en Firestore al iniciar un job es ahora `'processing'` (antes `'running'`). El campo `'running'` no era un valor válido para el `StatusBadge` del frontend y causaba crash en la pestaña Renders.
+
+## Fallas conocidas del pipeline de collage (y sus arreglos)
+
+### `callLLMJson: Expected ',' or '}' …` — ARREGLADO (2026-11-26)
+
+**Síntoma:** `/collage/create` acepta el job, el log llega a `Generating ffmpeg recipe...` y termina en
+`[queue] Job … done — cooling down` sin haber construido nada. El doc del render queda en `failed` **sin campo
+`error`** (por eso es fácil confundirlo con una caída silenciosa).
+
+**Causa:** el LLM que arma el recetario de FFmpeg a veces escribe una **expresión aritmética** en un campo
+numérico en vez del número ya calculado:
+
+```json
+{ "clipId": "vid_w6gq2gz", "trimStart": 5.146147180107526 - 1.0, "trimEnd": 5.146147180107526 }
+```
+
+Eso no es JSON válido, así que `JSON.parse` fallaba y **abortaba el render completo**. Es **intermitente**
+(se veía en `pm2 logs ttchop-server --err` desde octubre) y tumbó varios renders (`render_mwvj3qzd`,
+`render_mwxd9vxi`, 2026-11-25/26).
+
+**Arreglo (`pipeline/llm.js`, commit `44cc142`):**
+
+1. `callLLM` acepta `jsonMode` y manda `response_format: { type: 'json_object' }` en el path de JSON — el
+   proveedor restringe la decodificación a JSON válido.
+2. Si el parseo estricto falla, `repairJsonArithmetic()` **evalúa `NUM <op> NUM` fuera de las cadenas** (nunca
+   toca un documento que ya parsea, así que un JSON válido sale idéntico) y reintenta el parseo.
+3. Un **reintento correctivo** con el error en el prompt.
+
+Verificado con 5 casos (el roto real, suma/división, JSON válido que no debe cambiar, exponentes `1e-5`,
+aritmética dentro de strings): **5/5**.
+
+**Si vuelve a aparecer:** revisar que el fix siga en `pipeline/llm.js`; mientras tanto, **reintentar** el mismo
+`/collage/create` suele pasar al segundo intento (el texto del LLM cambia).
+
+### `Unknown source clip at recipe index N`
+
+El LLM genera un clip de relleno que apunta a un origen que no está en la sesión
+(`pipeline/collageEditManifest.js` lo rechaza). Es **intermitente**: reintentar el mismo `/collage/create`.
+
+### Cómo diagnosticar rápido
+
+```bash
+pm2 logs ttchop-server --err --lines 40 --nostream   # el error real del render
+pm2 logs ttchop-server --lines 40 --nostream         # la receta y los CLIP NN
+```
