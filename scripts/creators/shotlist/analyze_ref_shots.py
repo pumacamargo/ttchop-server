@@ -1,7 +1,10 @@
 """Analiza los cortes de un video de referencia y saca un frame por intervalo.
 
 Uso:
-    python analyze_ref_shots.py <video> <dir_salida> [umbral=0.27]
+    python analyze_ref_shots.py <video> <dir_salida> [umbral=0.27] [--detector legacy|hybrid]
+
+Legacy sigue siendo el predeterminado. Hybrid necesita NumPy y consumidores
+actualizados que respeten preserve_short; ver README.md. La salida debe estar vacia.
 
 Corre en la **PC (PumaDeskAsus)** con ffmpeg/ffprobe: es el paso que lee el video
 original (deteccion de cambio de escena) y deja los fotogramas de referencia.
@@ -25,7 +28,6 @@ Notas (pitfalls aprendidos):
 """
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -115,28 +117,52 @@ def sheet_ffmpeg(outdir, out, n):
 
 
 def main():
-    if len(sys.argv) < 3:
-        sys.exit(__doc__)
-    video = sys.argv[1]
-    outdir = Path(sys.argv[2])
-    thr = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_THRESHOLD
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('video')
+    parser.add_argument('outdir', type=Path)
+    parser.add_argument('threshold', nargs='?', type=float, default=float(DEFAULT_THRESHOLD))
+    parser.add_argument('--detector', choices=['legacy', 'hybrid'], default='legacy')
+    args = parser.parse_args()
+    video, outdir, thr = args.video, args.outdir, args.threshold
+    if not 0 <= thr <= 1:
+        parser.error('threshold must be between 0 and 1')
+    if outdir.exists() and any(outdir.iterdir()):
+        parser.error('output directory is not empty; refusing to overwrite results')
     outdir.mkdir(parents=True, exist_ok=True)
 
     probe = run([FFPROBE, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                 'stream=width,height,r_frame_rate,nb_frames', '-show_entries',
-                 'format=duration', '-of', 'json', video])
-    meta = json.loads(probe.stdout or '{}')
+                 'stream=width,height,r_frame_rate,nb_frames,start_time,duration', '-show_entries',
+                 'format=duration,start_time', '-of', 'json', video])
+    if probe.returncode:
+        raise RuntimeError(probe.stderr)
+    meta = json.loads(probe.stdout)
     st = (meta.get('streams') or [{}])[0]
     dur = float((meta.get('format') or {}).get('duration', 0.0))
+    origin = float((meta.get('format') or {}).get('start_time', 0.0))
+    if args.detector == 'hybrid' and origin != 0:
+        if 'duration' not in st or 'start_time' not in st:
+            raise ValueError('Nonzero timestamp origin requires video stream duration/start_time')
+        # MP4 format.duration can include the timestamp offset; TS need not.
+        dur = float(st['start_time']) + float(st['duration']) - origin
+    if dur <= 0:
+        raise ValueError('Video duration must be positive')
 
-    p = run([FFMPEG, '-hide_banner', '-i', video, '-vf', f"select='gt(scene,{thr})',showinfo",
-             '-f', 'null', '-'])
-    cuts = sorted({round(float(m.group(1)), 3)
-                   for m in re.finditer(r'pts_time:([0-9.]+)', p.stderr or '')})
+    from shot_detector import legacy_cuts, hybrid_cuts
+    detection = None
+    if args.detector == 'hybrid':
+        cuts, detection = hybrid_cuts(video, thr, FFMPEG, FFPROBE)
+    else:
+        cuts = legacy_cuts(video, thr, FFMPEG)
+    cuts = [t for t in cuts if 0 < t < round(dur, 3)]
 
     bounds = [0.0] + cuts + [round(dur, 3)]
     intervals = [{'i': i + 1, 'start': bounds[i], 'end': bounds[i + 1],
                   'dur': round(bounds[i + 1] - bounds[i], 3)} for i in range(len(bounds) - 1)]
+
+    if detection is not None:
+        for it in intervals:
+            it['preserve_short'] = True
 
     missing = mid_frames(video, outdir, intervals)
 
@@ -153,6 +179,7 @@ def main():
               f'(revisa PIL / ffmpeg -pattern_type glob); los fNN.jpg SI estan', file=sys.stderr)
 
     json.dump({'video': video, 'w': st.get('width'), 'h': st.get('height'),
+               **({'detector': 'hybrid', 'detection': detection} if detection is not None else {}),
                'fps': st.get('r_frame_rate'), 'duration': dur, 'threshold': float(thr),
                'n_intervals': len(intervals), 'intervals': intervals},
               open(outdir / 'intervals.json', 'w', encoding='utf-8'),

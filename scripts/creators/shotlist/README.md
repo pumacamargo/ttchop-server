@@ -73,6 +73,75 @@ python analyze_ref_shots.py <video> <dir_salida> [umbral=0.27]
 En el caso `02_blanket` reproduce exactamente los 26 intervalos del fixture (umbral 0.27,
 video de 26.634 s, 720×1280 a 30 fps), incluido el corte falso de 0.033 s del frame 10.
 
+## Detector híbrido opt-in (QA, no activado en producción)
+
+La llamada antigua y el umbral predeterminado 0.27 siguen usando **legacy**.
+Para el experimento de desmenuzados se usa explícitamente **0.10**:
+
+```
+python -m pip install -r requirements-qa.txt
+python analyze_ref_shots.py referencia.mp4 nueva_salida 0.10 --detector hybrid
+python -m unittest -v test_shot_detector
+```
+
+La salida debe ser nueva/vacía: se rechaza sobrescribir resultados. El detector
+legacy sigue usando FFmpeg scene y no requiere NumPy. Los errores de FFmpeg o
+ffprobe ya no se convierten silenciosamente en un único intervalo.
+
+`shot_detector.py` agrega señales conservadoras, no un conteo objetivo:
+
+- Fundidos a negro: oscuridad global, hombros luminosos, recuperación y cambio
+  visual entre extremos normalizados. Sustituye los picos del soporte medido del
+  fundido por una frontera en el mínimo luminoso.
+- Cortes sutiles: diferencia RGB espacialmente amplia e impulsiva respecto al
+  movimiento local, excluyendo el quinto superior para reducir rótulos/insets.
+- Disolvencias: ajuste lineal de mezcla entre extremos estables y progresión
+  temporal monótona. Es intencionalmente restrictivo; falla con bastante movimiento.
+- Picos adyacentes: solo se colapsa un frame intermedio si encaja como mezcla de
+  los extremos. Una tercera imagen realmente distinta, incluso de un frame, se conserva.
+
+No hay máscara semántica: rótulos grandes, oclusiones, iluminación y movimientos
+rápidos todavía pueden engañar las señales. Los picos legacy fuera de transiciones
+modeladas se conservan; no se promete eliminar todos sus falsos positivos.
+Hybrid requiere PTS crecientes, hasta 300 s / 10000 frames, y decodifica a 72×128.
+No se infieren tiempos con `frame/fps`: los PTS se normalizan al `format.start_time`
+igual que FFmpeg y los `-ss` relativos; hay pruebas MP4 con inicio en 5 s y VFR.
+El sondeo de timestamps es incremental y aborta al superar el límite. No hace
+fallback silencioso si falla.
+
+Contrato compatible: conserva campos existentes; agrega `detector`, `detection`
+(con eventos/evidencia, no probabilidades calibradas) y `preserve_short: true`
+en cada intervalo híbrido. **Actualizar ambos consumidores juntos**: cuando
+`preserve_short` es true no aplican la fusión ciega de <0.15 s. Para JSON antiguos
+sin ese campo, GIF/HTML mantienen exactamente la regla histórica y los índices
+`i`/`fr`. Una nueva segmentación invalida las descripciones manuales `by_frame`:
+revisarlas, no reutilizar automáticamente el plan numerado del detector anterior.
+
+Reproducir sobre originales locales (no copia/exporta videos, no genera GIF/HTML
+ni publica; solo JSON/JPEG de QA; exige salida inexistente):
+
+```
+python benchmark_detector.py --root /ruta/casos --out /ruta/nuevo_benchmark \
+  --previous /ruta/herramienta_anterior/analyze_ref_shots.py \
+  26_gomitas_mx 27_creatine-coffee_mx 28_gel-ducha_mx
+```
+
+El benchmark ejecuta anterior, legacy y hybrid en los tres originales, exige
+igualdad exacta del JSON anterior/legacy y de los intervalos publicados, verifica
+SHA-256 de originales/JSON fuente y guarda comandos, tiempos y diferencias.
+Las pruebas sintetizan fronteras conocidas, incluido MP4 real con FFmpeg,
+conservación de tomas de 0.033/0.067 s y consumo real GIF/HTML en directorio temporal
+(borrado al terminar, sin publicar ni copiar referencias al repo). Los GIF híbridos
+usan `fps:round=up` para no perder la única imagen de una toma de un frame; se
+verifica tamaño no cero y decodificación antes de declarar éxito.
+
+Resultado local del experimento: anterior crudo/consumido 10/9, 8/7, 5/5;
+híbrido 8/8, 6/6, 6/6. Recupera fundidos omitidos y elimina doble contabilización,
+pero NO recupera todas las disolvencias móviles. En particular, 28 alrededor de
+13.3 s y 27 alrededor de 17.5/29.4 s permanecen omitidas. Menos o más intervalos
+no demuestra precisión: solo hay conteos manuales (10, 13, ~10), sin timestamps.
+Mantener opt-in hasta anotar una validación temporal independiente.
+
 ## 3. `make_shot_gifs.py` — un GIF animado por toma
 
 ```

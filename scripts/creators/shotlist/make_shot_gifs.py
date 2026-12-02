@@ -46,7 +46,7 @@ def merge_false_cuts(intervals):
     """
     merged = []
     for it in intervals:
-        if merged and it['dur'] < FALSE_CUT:
+        if merged and it['dur'] < FALSE_CUT and not it.get('preserve_short', False):
             merged[-1]['end'] = it['end']
             merged[-1]['dur'] = round(merged[-1]['end'] - merged[-1]['start'], 3)
         else:
@@ -78,11 +78,18 @@ def main():
     for n, it in enumerate(merged, 1):
         name = f's{n:02d}.gif'
         out = outdir / name
+        # A preserved one-frame shot must not disappear at preview fps=6.
+        shot_vf = vf.replace(f'fps={fps},', f'fps={fps}:round=up,', 1) if it.get('preserve_short') else vf
         r = subprocess.run([ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
                             '-ss', f"{it['start']:.3f}", '-t', f"{it['dur']:.3f}",
-                            '-i', video, '-vf', vf, '-loop', '0', str(out)],
+                            '-i', video, '-vf', shot_vf, '-loop', '0', str(out)],
                            capture_output=True, text=True)
-        if r.returncode != 0 or not out.exists():
+        valid = r.returncode == 0 and out.exists() and out.stat().st_size > 0
+        if valid:
+            check = subprocess.run([ffmpeg, '-v', 'error', '-i', str(out),
+                                    '-frames:v', '1', '-f', 'null', '-'], capture_output=True)
+            valid = check.returncode == 0
+        if not valid:
             failed.append(n)
             print(f'FALLO {name}: {(r.stderr or "").strip()[-300:]}', file=sys.stderr)
             continue

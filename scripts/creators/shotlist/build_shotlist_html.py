@@ -157,7 +157,7 @@ def merge_false_cuts(intervals):
     """Fusiona los cortes falsos (<FALSE_CUT) con el anterior (igual que make_shot_gifs.py)."""
     merged = []
     for it in intervals:
-        if merged and it['dur'] < FALSE_CUT:
+        if merged and it['dur'] < FALSE_CUT and not it.get('preserve_short', False):
             merged[-1]['end'] = it['end']
             merged[-1]['dur'] = round(merged[-1]['end'] - merged[-1]['start'], 3)
         else:
