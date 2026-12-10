@@ -2,6 +2,7 @@ import fetch from 'node-fetch';
 import { createWriteStream } from 'fs';
 import { pipeline } from 'stream/promises';
 import path from 'path';
+import { registrarGasto, ELEVENLABS_USD_POR_1K_CARACTERES } from './iaGasto.js';
 
 const BASE_URL = 'https://api.elevenlabs.io/v1/text-to-speech';
 
@@ -15,6 +16,26 @@ const VOICE_SETTINGS = {
   use_speaker_boost: true,
   speed: 0.5,
 };
+
+// `character-cost` es la cabecera de la respuesta con los caracteres FACTURADOS de esa
+// llamada (documentada por ElevenLabs). Es el numero real, no una adivinanza; el costo en
+// USD se deriva del precio publico de Eleven v3 ($0.08 / 1,000 caracteres). Si la cabecera
+// no viene, se registra la llamada con unidades null en vez de inventar un numero.
+function registrarTts({ voz, enviados, characterCost }) {
+  const unidades = characterCost != null && characterCost !== '' ? Number(characterCost) : null;
+  registrarGasto({
+    servicio: 'elevenlabs',
+    modelo: 'eleven_v3',
+    operacion: 'tts',
+    unidades,
+    unidad: 'caracteres',
+    costo_usd:
+      unidades == null ? null : (unidades / 1000) * ELEVENLABS_USD_POR_1K_CARACTERES,
+    fuente: unidades == null ? 'sin cabecera character-cost' : 'cabecera character-cost',
+    voz,
+    caracteres_enviados: enviados,
+  });
+}
 
 export async function textToSpeech({ text, voiceId, outputPath }) {
   const res = await fetch(
@@ -34,7 +55,9 @@ export async function textToSpeech({ text, voiceId, outputPath }) {
     throw new Error(`ElevenLabs error ${res.status}: ${err.slice(0, 200)}`);
   }
 
+  const characterCost = res.headers.get('character-cost');
   await pipeline(res.body, createWriteStream(outputPath));
+  registrarTts({ voz: voiceId, enviados: text.length, characterCost });
   return outputPath;
 }
 
@@ -59,7 +82,9 @@ export async function textToSpeechWithTimestamps({ text, voiceId }) {
     throw new Error(`ElevenLabs error ${res.status}: ${err.slice(0, 200)}`);
   }
 
+  const characterCost = res.headers.get('character-cost');
   const data = await res.json();
+  registrarTts({ voz: voiceId, enviados: text.length, characterCost });
   return {
     audioBase64: data.audio_base64,
     alignment: data.alignment,

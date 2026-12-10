@@ -1,4 +1,5 @@
 import fetch from 'node-fetch';
+import { registrarGasto } from './iaGasto.js';
 
 const BASE_URL = 'https://api.kie.ai/api/v1';
 
@@ -165,8 +166,25 @@ export async function generateImage({ imageModel, prompt, n = 1, seed, callBackU
   if (data.code !== 200) {
     throw new Error(`kie.ai ${cfg.model} error code ${data.code}`);
   }
+  // Intento registrado con el credito por imagen del catalogo. El numero REAL lo trae
+  // `recordInfo` (`creditsConsumed`) y se anota aparte al confirmar la tarea; el vigilante
+  // prefiere la linea medida cuando existe para ese `task_id`.
+  registrarGasto({
+    servicio: 'kie.ai',
+    modelo: cfg.model,
+    operacion: 'imagen',
+    unidades: cfg.creditsPerImage * n,
+    unidad: 'creditos',
+    costo_usd: null,
+    fuente: 'catalogo (1K; a 2K nano-banana cuesta 12)',
+    n,
+    task_id: data.data?.taskId ?? null,
+  });
   return data;
 }
+
+// Tareas cuyo `creditsConsumed` ya se anoto (evita duplicar si recordInfo se sondea).
+const confirmados = new Set();
 
 // Re-verificación obligatoria del callback (plan TTC-55 §7: "no se confía en el
 // body"). También usado por el sweep de pipeline/scheduler.js para recuperar
@@ -177,5 +195,21 @@ export async function getTaskRecord(taskId) {
     await res.text();
     throw new Error(`kie.ai recordInfo error ${res.status}`);
   }
-  return res.json();
+  const data = await res.json();
+  // El numero REAL de creditos que cobro kie.ai para esa tarea (imagen o video).
+  const rec = data?.data;
+  if (rec && rec.state === 'success' && rec.creditsConsumed != null && !confirmados.has(taskId)) {
+    confirmados.add(taskId);
+    registrarGasto({
+      servicio: 'kie.ai',
+      modelo: rec.model ?? null,
+      operacion: 'confirmacion',
+      unidades: rec.creditsConsumed,
+      unidad: 'creditos',
+      costo_usd: null,
+      fuente: 'recordInfo creditsConsumed',
+      task_id: taskId,
+    });
+  }
+  return data;
 }
